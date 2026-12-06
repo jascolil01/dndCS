@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Adventurer's Ledger</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alegreya+Sans:ital,wght@0,400;0,500;0,700;0,800;1,400&family=Cinzel:wght@600;700&display=swap">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="hero" id="hero">
+  <div class="hero-in">
+    <div class="who" id="who">
+      <p class="loading">Opening your ledger…</p>
+    </div>
+    <div class="hero-tools">
+      <span class="save-state" id="saveState" role="status" aria-live="polite"></span>
+      <button class="btn ghost on-band" data-act="open-chars" id="charsBtn">Characters</button>
+    </div>
+  </div>
+  <div class="stats" id="stats"></div>
+</header>
+
+<nav class="tabs" id="tabs" aria-label="Sections">
+  <div class="tabs-in scroll">
+    <a href="#sheet" data-tab="sheet">Sheet</a>
+    <a href="#spells" data-tab="spells">Spells</a>
+    <a href="#inventory" data-tab="inventory">Inventory</a>
+    <a href="#journal" data-tab="journal"><span class="long">Session recaps</span><span class="short">Recaps</span></a>
+    <a href="#homebrew" data-tab="homebrew">Homebrew</a>
+    <a href="#rules" data-tab="rules">Rules</a>
+  </div>
+</nav>
+
+<div id="notice" class="notice-wrap"></div>
+<main id="view" class="view" tabindex="-1"></main>
+
+<footer class="foot">
+  <p>Rules text: System Reference Documents 5.1 and 5.2 by Wizards of the Coast LLC, used under <a href="https://creativecommons.org/licenses/by/4.0/legalcode">CC-BY-4.0</a>. Data via the open <a href="https://github.com/5e-bits/5e-database">5e-database</a>. Not affiliated with or endorsed by Wizards of the Coast.</p>
+</footer>
+
+<!-- Dice tray -->
+<aside class="tray" id="tray" aria-live="polite">
+  <div class="tray-last" id="trayLast" hidden></div>
+  <div class="tray-bar">
+    <button class="tray-toggle" data-act="tray" aria-expanded="false" aria-label="Dice roller"><svg viewBox="0 0 40 40" aria-hidden="true"><use href="#d20"/></svg></button>
+    <div class="seg" role="group" aria-label="d20 rolls">
+      <button data-act="adv" data-v="dis" id="advDis">Disadv.</button>
+      <button data-act="adv" data-v="normal" id="advNormal" aria-pressed="true">Normal</button>
+      <button data-act="adv" data-v="adv" id="advAdv">Adv.</button>
+    </div>
+    <form class="dice-form" id="diceForm">
+      <label class="sr" for="diceExpr">Dice to roll</label>
+      <input id="diceExpr" placeholder="2d6+3" autocomplete="off" inputmode="text">
+      <button class="btn roll" type="submit" aria-label="Roll dice">
+        <svg viewBox="0 0 40 40" class="d20s" aria-hidden="true"><use href="#d20"/></svg>Roll
+      </button>
+    </form>
+    <button class="btn ghost small" data-act="toggle-log" id="logBtn" aria-expanded="false">History</button>
+  </div>
+  <ol class="roll-log" id="rollLog" hidden></ol>
+</aside>
+
+<dialog id="dlg" class="dlg"><div id="dlgBody"></div></dialog>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="gTop" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity=".18"/></linearGradient>
+    <linearGradient id="gSide" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#000" stop-opacity=".05"/><stop offset="1" stop-color="#000" stop-opacity=".35"/></linearGradient>
+    <symbol id="d20" viewBox="0 0 40 40">
+      <polygon points="20,1.5 36.5,11 36.5,29 20,38.5 3.5,29 3.5,11" fill="currentColor"/>
+      <polygon points="20,1.5 36.5,11 31,26 9,26 3.5,11" fill="url(#gTop)" opacity=".5"/>
+      <polygon points="9,26 31,26 20,38.5" fill="url(#gSide)"/>
+      <polygon points="3.5,29 9,26 20,38.5" fill="#000" opacity=".28"/>
+      <polygon points="36.5,29 31,26 20,38.5" fill="#000" opacity=".18"/>
+      <polygon points="20,8 31,26 9,26" fill="url(#gTop)"/>
+      <g fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="1" stroke-linejoin="round">
+        <polygon points="20,1.5 36.5,11 36.5,29 20,38.5 3.5,29 3.5,11"/>
+        <polygon points="20,8 31,26 9,26"/>
+        <path d="M20 1.5V8M3.5 11L20 8L36.5 11M3.5 11L9 26M36.5 11L31 26M3.5 29L9 26M36.5 29L31 26M9 26L20 38.5L31 26"/>
+      </g>
+    </symbol>
+  </defs>
+</svg>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
