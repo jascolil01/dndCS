@@ -3,6 +3,7 @@
 import * as store from "./store.js";
 import * as srd from "./srd.js";
 import * as G from "./game.js";
+import * as SC from "./subclasses.js";
 import { SAMPLE } from "./sample.js";
 import { $, $$, esc, uid, sign, num, clamp, todayLocal, fmtDate, debounce, rollExpr, rollD20, md, excerpt } from "./util.js";
 
@@ -95,6 +96,56 @@ function saveSession(s) {
   if (S.sample && s.charId === S.sample.char.id) persistSample();
   store.put("sess-" + s.id, s);
 }
+/* "My books": things the person copies in from books they own. Stored with
+   their characters, never shipped with the app. */
+const library = () => store.all("lib-").sort((a, b) => String(a.name).localeCompare(String(b.name)));
+const libEntry = (id) => store.get("lib-" + id);
+function saveLib(e) { store.put("lib-" + e.id, e); }
+
+const LIB_KINDS = [
+  ["spell", "Spell"], ["feature", "Class or subclass feature"], ["feat", "Feat"], ["species", "Species or race"],
+  ["background", "Background"], ["item", "Magic item or gear"], ["monster", "Monster or creature"], ["rule", "Rule or optional rule"], ["other", "Other"],
+];
+const LIB_BOOKS = [...new Set([...Object.values(SC.BOOKS), "Dungeon Master's Guide (2024)", "Monster Manual (2014)", "Monster Manual (2025)",
+  "Volo's Guide to Monsters", "Mordenkainen's Tome of Foes", "Mordenkainen Presents: Monsters of the Multiverse", "The Book of Many Things",
+  "Spelljammer: Adventures in Space", "Planescape: Adventures in the Multiverse", "Strixhaven: A Curriculum of Chaos", "Acquisitions Incorporated"])];
+const SCHOOLS = ["Abjuration", "Conjuration", "Divination", "Enchantment", "Evocation", "Illusion", "Necromancy", "Transmutation"];
+
+function libSubtitle(e) {
+  const kind = (LIB_KINDS.find(([k]) => k === e.kind) || LIB_KINDS[LIB_KINDS.length - 1])[1];
+  let what = kind;
+  if (e.kind === "spell") what = num(e.lvl) ? `Level ${num(e.lvl)} ${(e.school || "spell").toLowerCase()}` : `${e.school || ""} cantrip`.trim();
+  if (e.kind === "feature" && e.cls) what = `${e.cls}${e.sub ? ` (${e.sub})` : ""}${num(e.lvl) ? ` level ${num(e.lvl)}` : ""} feature`;
+  const src = [e.source, e.page ? `p. ${e.page}` : ""].filter(Boolean).join(", ");
+  return src ? `${what} · ${src}` : what;
+}
+function libBody(e) {
+  const rows = [];
+  if (e.kind === "spell") {
+    if (e.ct) rows.push(`**Casting time:** ${e.ct}${e.rit ? " or ritual" : ""}`);
+    if (e.range) rows.push(`**Range:** ${e.range}`);
+    if (e.comps) rows.push(`**Components:** ${e.comps}`);
+    if (e.dur) rows.push(`**Duration:** ${e.conc ? "Concentration, " : ""}${e.dur}`);
+    if (e.classes) rows.push(`**Classes:** ${e.classes}`);
+  }
+  return (rows.length ? rows.join("\n") + "\n\n" : "") + (e.text || "");
+}
+const sameName = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
+/** Entries from My books that apply to this character: its class and subclass features, species, background and feats. */
+function libForChar(c) {
+  const out = [];
+  for (const e of library()) {
+    if (e.kind === "feature") {
+      const k = c.classes.find((k) => sameName(k.name, e.cls));
+      if (!k || num(e.lvl) > num(k.level)) continue;
+      if (e.sub && !(sameName(e.sub, k.sub) || (SC.findSubclass(k.name, e.sub) && SC.findSubclass(k.name, e.sub) === SC.findSubclass(k.name, k.sub)))) continue;
+      out.push(e);
+    } else if ((e.kind === "species" && sameName(e.name, c.species)) || (e.kind === "background" && sameName(e.name, c.background))) out.push(e);
+    else if (e.kind === "feat" && (c.feats || []).includes(e.id)) out.push(e);
+  }
+  return out.sort((a, b) => num(a.lvl) - num(b.lvl) || a.name.localeCompare(b.name));
+}
+
 function saveHb(h) {
   if (S.sample && S.sample.hb.includes(h)) return persistSample();
   store.put("hb-" + h.id, h);
@@ -228,6 +279,12 @@ function renderNotice() {
   const el = $("#notice");
   const msgs = [];
   if (st.error) msgs.push(`<div class="notice warn">${esc(st.error)}</div>`);
+  const c = S.ready && S.tab === "sheet" ? active() : null;
+  for (const k of c?.classes || []) {
+    const r = SC.checkSubclass(k.name, k.sub, k.level, c.edition);
+    if (!r.ok) msgs.push(`<div class="notice rule ${r.kind === "class" ? "warn" : ""}"><span>${esc(r.msg)}</span>
+      <button class="btn ghost small" data-act="dlg" data-k="details">Fix it</button></div>`);
+  }
   el.innerHTML = msgs.join("");
   const ss = $("#saveState");
   ss.textContent = !S.ready ? "" : st.busy ? "Saving…" :
@@ -266,6 +323,82 @@ function area(id, f, val, o = {}) {
 }
 function chk(id, f, on, o = {}) {
   return `<input type="checkbox" ${attr({ id, "data-f": f, "data-t": "bool", "data-s": o.s, "aria-label": o.label, checked: !!on })}>`;
+}
+
+/* ---------------------------------------------------------------- class and subclass pickers */
+const OTHER = "__other";
+const CUSTOM = "__custom";
+const officialClass = (name) => G.CLASS_NAMES.find((n) => n.toLowerCase() === String(name || "").trim().toLowerCase()) || "";
+
+function classSelect(id, attrs, name, other) {
+  const known = other ? "" : officialClass(name);
+  const isOther = !!other || (!!String(name || "").trim() && !known);
+  return `<select id="${id}" ${attrs} required>
+    <option value="" disabled ${!known && !isOther ? "selected" : ""}>Choose a class</option>
+    ${G.CLASS_NAMES.map((n) => `<option ${known === n ? "selected" : ""}>${n}</option>`).join("")}
+    <option value="${OTHER}" ${isOther ? "selected" : ""}>Other (homebrew class)…</option>
+  </select>`;
+}
+
+/**
+ * The subclass control for one class. It only offers that class's own
+ * subclasses (its edition's Player's Handbook first), stays locked until the
+ * level the class picks one, and takes a typed name for homebrew ones.
+ * p: { id, cls, sub, level, ed, custom, homebrew, sel, txt }
+ */
+function subPicker(p) {
+  const sub = String(p.sub || "");
+  const check = SC.checkSubclass(p.cls, sub, p.level, p.ed);
+  const msgOut = (text, cls) => `<span class="field-msg ${cls}" id="${p.id}-msg" role="status">${esc(text)}</span>`;
+  const msg = check.ok ? msgOut("", "") : msgOut(check.msg, check.kind === "class" ? "bad" : "warn");
+  if (p.homebrew) return `<input id="${p.id}-t" ${p.txt} value="${esc(sub)}" placeholder="Optional" autocomplete="off" aria-label="Subclass">${msg}`;
+  const list = SC.subclassesFor(p.cls, p.ed);
+  if (!list.length) return `<select id="${p.id}" disabled><option>Choose a class first</option></select>`;
+  const need = SC.subclassLevel(p.cls, p.ed);
+  const found = SC.findSubclass(p.cls, sub);
+  const custom = !!p.custom || (!!sub && !found);
+  const locked = num(p.level, 0) < need && !sub && !custom;
+  const phb = p.ed === "2014" ? "PHB14" : "PHB24";
+  const cur = !custom && found ? found.name : "";
+  const opt = (e, src) => `<option value="${esc(e.name)}" ${cur === e.name ? "selected" : ""}>${esc(e.name)}${src ? ` · ${esc(SC.shortSource(e))}` : ""}</option>`;
+  const own = list.filter((e) => e.src.includes(phb));
+  const more = list.filter((e) => !e.src.includes(phb));
+  return `<select id="${p.id}" ${p.sel} ${locked ? "disabled" : ""} aria-label="Subclass">
+      <option value="" ${!cur && !custom ? "selected" : ""}>${locked ? `Chosen at level ${need}` : "None yet"}</option>
+      ${own.length ? `<optgroup label="${esc(SC.BOOKS[phb])}">${own.map((e) => opt(e, false)).join("")}</optgroup>` : ""}
+      ${more.length ? `<optgroup label="${own.length ? "Other books" : "Books"}">${more.map((e) => opt(e, true)).join("")}</optgroup>` : ""}
+      <option value="${CUSTOM}" ${custom ? "selected" : ""}>Homebrew or not listed…</option>
+    </select>
+    ${custom ? `<input id="${p.id}-t" ${p.txt} value="${esc(sub)}" placeholder="Subclass name" autocomplete="off" aria-label="Subclass name">` : ""}
+    ${locked ? msgOut(SC.levelHint(p.cls, p.ed), "") : msg}`;
+}
+
+/** Re-check a typed subclass name without re-rendering the box being typed in. */
+function showSubCheck(id, cls, sub, level, ed) {
+  const m = document.getElementById(id + "-msg");
+  if (!m) return;
+  const r = SC.checkSubclass(cls, sub, level, ed);
+  m.textContent = r.ok ? "" : r.msg;
+  m.className = "field-msg " + (r.ok ? "" : r.kind === "class" ? "bad" : "warn");
+}
+
+function detailsSub(c, i) {
+  const k = c.classes[i];
+  const homebrew = !!k.other || (!!k.name.trim() && !officialClass(k.name));
+  return "Subclass" + subPicker({
+    id: "dc-s" + i, cls: k.name, sub: k.sub, level: k.level, ed: c.edition, custom: k.subCustom, homebrew,
+    sel: `data-act-change="dc-sub" data-i="${i}"`, txt: `data-f="sub" data-s="cls:${i}"`,
+  });
+}
+
+function newCharSub(d) {
+  const f = d.f || {};
+  const homebrew = f.cls === OTHER;
+  return "Subclass" + subPicker({
+    id: "nc-sub", cls: homebrew ? f.clsOther || "" : f.cls || "", sub: f.sub === CUSTOM ? f.subOther || "" : f.sub || "",
+    custom: f.sub === CUSTOM, level: f.level ?? 1, ed: d.ed || "2024", homebrew,
+    sel: `name="sub" data-act-change="nc"`, txt: `name="subOther" data-nc`,
+  });
 }
 
 /* ================================================================ SHEET */
@@ -399,6 +532,7 @@ function viewSheet(c) {
 
     <section class="card a-feat">
       <h2>Features and traits</h2>
+      ${libFeatures(c)}
       ${area("tFeat", "text.features", t.features, { rows: 8, ph: "Class features, species traits, feats…" })}
       <h3 class="mini">Proficiencies and languages</h3>
       ${area("tProf", "text.profs", t.profs, { rows: 4, ph: "Armor, weapons, tools, languages" })}
@@ -416,6 +550,22 @@ function viewSheet(c) {
       <label>Backstory ${area("tBack", "text.backstory", t.backstory, { rows: 5 })}</label>
       <label>Other notes ${area("tNotes", "text.notes", t.notes, { rows: 4 })}</label>
     </section>
+  </div>`;
+}
+
+function libFeatures(c) {
+  const list = libForChar(c);
+  const feats = library().filter((e) => e.kind === "feat");
+  const k0 = c.classes[0] || {};
+  return `<div class="libfeat">
+    ${list.length ? `<ul class="libfeat-list">${list.map((e) => `<li><button class="link-row" data-act="dlg" data-k="libview" data-id="${esc(e.id)}">
+        <b>${esc(e.name)}</b><small>${esc(libSubtitle(e))}</small></button>
+        ${e.kind === "feat" ? `<button class="x" data-act="feat-off" data-id="${esc(e.id)}" aria-label="Remove ${esc(e.name)} from ${esc(c.name)}">×</button>` : ""}</li>`).join("")}</ul>` : ""}
+    <div class="row">
+      <button class="btn ghost small" data-act="dlg" data-k="lib" data-kind="feature" data-cls="${esc(k0.name || "")}" data-sub="${esc(k0.sub || "")}">Add a feature from your book</button>
+      ${feats.some((e) => !(c.feats || []).includes(e.id)) ? `<select class="small-sel" data-act-change="feat-on" aria-label="Give ${esc(c.name)} a feat from My books"><option value="">Give a feat…</option>
+        ${feats.filter((e) => !(c.feats || []).includes(e.id)).map((e) => `<option value="${esc(e.id)}">${esc(e.name)}</option>`).join("")}</select>` : ""}
+    </div>
   </div>`;
 }
 
@@ -442,7 +592,7 @@ function viewSpells(c) {
         ${num(sp.lvl) > 0 ? `<label class="tick" title="Prepared">${chk("pr-" + sp.uid, "prepared", sp.prepared, { s: "spell:" + sp.uid, label: "Prepared" })}</label>` : `<span class="tick dot" aria-hidden="true"></span>`}
         <button class="spell-name" data-act="dlg" data-k="spell" data-id="${esc(sp.uid)}"><b>${esc(sp.name)}</b>
           <small>${esc([sp.ct, sp.range, sp.dur].filter(Boolean).join(" · "))}</small></button>
-        <span class="tags">${sp.conc ? `<span class="tag" title="Concentration">C</span>` : ""}${sp.rit ? `<span class="tag" title="Ritual">R</span>` : ""}${sp.custom ? `<span class="tag hb">Custom</span>` : ""}</span>
+        <span class="tags">${sp.conc ? `<span class="tag" title="Concentration">C</span>` : ""}${sp.rit ? `<span class="tag" title="Ritual">R</span>` : ""}${sp.custom ? `<span class="tag hb">Custom</span>` : ""}${sp.src === "lib" ? `<span class="tag book">My books</span>` : ""}</span>
         ${num(sp.lvl) > 0 ? `<button class="btn ghost small" data-act="dlg" data-k="cast" data-id="${esc(sp.uid)}">Cast</button>` : ""}
       </li>`).join("");
     return `<h3 class="mini">${ORD[l] || `Level ${l}`}</h3><ul class="spells">${rows}</ul>`;
@@ -482,6 +632,7 @@ function invSub(it, hbList) {
     const h = hbList.find((x) => x.id === it.ref);
     return h ? hbSubtitle(h) : "Homebrew item (deleted from library)";
   }
+  if (it.src === "lib") { const e = libEntry(it.ref); return e ? libSubtitle(e) : "Deleted from My books"; }
   return it.sub || "";
 }
 function viewInventory(c) {
@@ -497,7 +648,7 @@ function viewInventory(c) {
   const rows = items.map((it) => {
     const s = G.itemStats(it, hb);
     const canAttune = s.attune || it.attune;
-    const badge = it.src === "hb" ? `<span class="tag hb">Homebrew</span>` : s.kind === "magic" ? `<span class="tag magic">Magic</span>` : it.src === "custom" ? `<span class="tag">Custom</span>` : "";
+    const badge = it.src === "hb" ? `<span class="tag hb">Homebrew</span>` : it.src === "lib" ? `<span class="tag book">My books</span>` : s.kind === "magic" ? `<span class="tag magic">Magic</span>` : it.src === "custom" ? `<span class="tag">Custom</span>` : "";
     const ch = it.charges && num(it.charges.max) > 0 ? `<span class="pips">${Array.from({ length: num(it.charges.max) }, (_, i) =>
       `<button class="pip slot ${i < num(it.charges.max) - num(it.charges.used) ? "on" : ""}" data-act="charge" data-id="${esc(it.uid)}" data-i="${i}" aria-label="Charge ${i + 1}"></button>`).join("")}</span>` : "";
     const w = it.src === "hb" ? num(s.wt, num(it.wt)) : num(it.wt);
@@ -604,6 +755,7 @@ function hbBody(h) {
   if (num(h.wt)) rows.push(`**Weight:** ${num(h.wt)} lb.`);
   if (h.value) rows.push(`**Value:** ${h.value}`);
   if (h.origin) rows.push(`**Acquired:** ${h.origin}`);
+  if (h.source) rows.push(`**Book:** ${h.source}`);
   return rows.join("\n") + (h.desc ? "\n\n" + h.desc : "");
 }
 function hbGrid() {
@@ -674,15 +826,21 @@ function rulesWelcome(ed) {
   return `<div class="rwelcome">
     <h2>The rules, at the table</h2>
     <p>Everything in the ${esc(srd.EDITIONS[ed].long)}: spells, equipment, magic items, monsters, classes, conditions and the core rules, plus your homebrew. Pick a category or search by name.</p>
-    <p class="muted small">The SRD is the free, openly licensed part of the rules. Some options from the paid books (like most subclasses and backgrounds) aren't in it.</p>
+    <p class="muted small">The SRD is the free, openly licensed part of the rules, so most subclasses, spells and feats from the other books aren't in it.</p>
+    <h3>Rules from your other books</h3>
+    <p>Add anything from books you own under <b>My books</b>: a spell, a subclass feature, a feat, a species, an item. It shows up in this search, can go on your spell list or in your pack, and features appear on your sheet once your class reaches that level. My books is private to you and saved with your characters.</p>
+    <div class="row"><button class="btn primary" data-act="dlg" data-k="lib">Add from my books</button>
+      <button class="btn ghost" data-act="rules-cat" data-cat="mybooks">Open My books</button></div>
   </div>`;
 }
 
 function rulesCats() {
   const counts = rulesIndex ? Object.fromEntries(rulesIndex.categories.map((c) => [c.id, c.count])) : {};
   const cats = (rulesIndex?.categories || []).map((c) => [c.id, c.label]);
-  cats.push(["homebrew", "Homebrew"]);
+  // Rules first, then the person's own books and homebrew, then the rest of the SRD.
+  cats.splice(1, 0, ["mybooks", "My books"], ["homebrew", "Homebrew"]);
   counts.homebrew = homebrew().length;
+  counts.mybooks = library().length;
   return cats.map(([id, label]) => `<button class="cat" data-act="rules-cat" data-cat="${id}" aria-pressed="${!R.q && R.cat === id}">${esc(label)} <small>${counts[id] ?? ""}</small></button>`).join("");
 }
 
@@ -706,15 +864,18 @@ async function rulesEntries() {
   const ed = rulesEd();
   const q = R.q.trim().toLowerCase();
   const hbEntries = homebrew().map((h) => ({ cat: "homebrew", id: h.id, n: h.name, s: hbSubtitle(h), sc: srd.score(h.name, q) }));
+  const libEntries = library().map((e) => ({ cat: "mybooks", id: e.id, n: e.name, s: libSubtitle(e), sc: srd.score(e.name, q) }));
   if (q) {
     let list;
     if (R.full) {
       list = await srd.searchText(ed, q, (d, n) => { R.busy = `Searching ${d} of ${n} sections…`; const l = $("#rlist"); if (l) l.innerHTML = `<p class="muted pad">${R.busy}</p>`; });
       hbEntries.forEach((h) => { if (h.sc < 0) { const rec = homebrew().find((x) => x.id === h.id); if (hbBody(rec).toLowerCase().includes(q)) h.sc = 5; } });
+      libEntries.forEach((h) => { if (h.sc < 0 && libBody(libEntry(h.id) || {}).toLowerCase().includes(q)) h.sc = 5; });
     } else list = await srd.searchNames(ed, q);
-    return [...hbEntries.filter((h) => h.sc >= 0), ...list].sort((a, b) => a.sc - b.sc || a.n.localeCompare(b.n));
+    return [...libEntries.filter((h) => h.sc >= 0), ...hbEntries.filter((h) => h.sc >= 0), ...list].sort((a, b) => a.sc - b.sc || a.n.localeCompare(b.n));
   }
   if (R.cat === "homebrew") return hbEntries;
+  if (R.cat === "mybooks") return libEntries;
   let list = (rulesIndex[R.cat] || []).map(([id, n, s]) => ({ cat: R.cat, id, n, s }));
   const needX = (R.cat === "spells" && (R.fLvl !== "" || R.fCls)) || (R.cat === "magic-items" && R.fRar) || (R.cat === "equipment" && R.fKind);
   if (needX) {
@@ -734,7 +895,7 @@ function rulesFilters() {
   if (R.q) return "";
   if (R.cat === "spells") {
     return `<div class="filters"><label>Level <select data-rf="fLvl"><option value="">Any</option>${[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((l) => `<option value="${l}" ${R.fLvl === String(l) ? "selected" : ""}>${l === 0 ? "Cantrip" : l}</option>`).join("")}</select></label>
-      <label>Class <select data-rf="fCls"><option value="">Any</option>${G.CLASS_NAMES.filter((n) => G.classInfo(n).spell).map((n) => `<option ${R.fCls === n ? "selected" : ""}>${n}</option>`).join("")}</select></label></div>`;
+      <label>Class <select data-rf="fCls"><option value="">Any</option>${G.CLASS_NAMES.filter((n) => G.classInfo(n).spell && n !== "Artificer").map((n) => `<option ${R.fCls === n ? "selected" : ""}>${n}</option>`).join("")}</select></label></div>`;
   }
   if (R.cat === "magic-items") {
     return `<div class="filters"><label>Rarity <select data-rf="fRar"><option value="">Any</option>${["common", "uncommon", "rare", "very rare", "legendary", "artifact", "varies"].map((r) => `<option value="${r === "varies" ? "rarity varies" : r}" ${R.fRar === (r === "varies" ? "rarity varies" : r) ? "selected" : ""}>${r[0].toUpperCase() + r.slice(1)}</option>`).join("")}</select></label></div>`;
@@ -758,11 +919,13 @@ async function renderRulesList() {
     return;
   }
   if (seq !== rulesSeq || !$("#rlist")) return;
-  const labels = Object.fromEntries([...rulesIndex.categories.map((c) => [c.id, c.label]), ["homebrew", "Homebrew"]]);
+  const labels = Object.fromEntries([...rulesIndex.categories.map((c) => [c.id, c.label]), ["homebrew", "Homebrew"], ["mybooks", "My books"]]);
   const shown = list.slice(0, 400);
   const note = R.cat === "rules" && !R.q && rulesIndex.rulesEdition !== rulesEd() ? `<p class="muted small pad">The open 2024 data doesn't include the rules chapters yet, so these are from the 2014 SRD.</p>` : "";
-  $("#rlist").innerHTML = `${rulesFilters()}${note}
-    <p class="muted small pad">${list.length ? `${list.length.toLocaleString()} ${list.length === 1 ? "entry" : "entries"}${list.length > shown.length ? ", showing the first 400" : ""}` : R.q ? `Nothing named “${esc(R.q)}”.${R.full ? "" : " Try “Search inside descriptions”."}` : "Nothing here yet."}</p>
+  const libTop = R.cat === "mybooks" && !R.q ? `<div class="pad lib-top"><button class="btn primary small" data-act="dlg" data-k="lib">Add from my books</button>
+    ${list.length ? "" : `<p class="muted small">Type in spells, subclass features, feats and more from books you own. Only you can see them.</p>`}</div>` : "";
+  $("#rlist").innerHTML = `${rulesFilters()}${note}${libTop}
+    <p class="muted small pad">${list.length ? `${list.length.toLocaleString()} ${list.length === 1 ? "entry" : "entries"}${list.length > shown.length ? ", showing the first 400" : ""}` : R.cat === "mybooks" && !R.q ? "Nothing in My books yet." : R.q ? `Nothing named “${esc(R.q)}”.${R.full ? "" : " Try “Search inside descriptions”."}` : "Nothing here yet."}</p>
     <ul class="rl">${shown.map((e) => `<li><button data-act="rules-sel" data-cat="${esc(e.cat)}" data-id="${esc(e.id)}" aria-current="${R.sel && R.sel.cat === e.cat && R.sel.id === e.id}">
       <b>${esc(e.n)}</b><small>${R.q ? `<span class="tag">${esc(labels[e.cat] || e.cat)}</span> ` : ""}${esc(e.s)}</small></button></li>`).join("")}</ul>`;
 }
@@ -776,6 +939,9 @@ async function renderRulesDetail() {
   if (cat === "homebrew") {
     const h = homebrew().find((x) => x.id === id);
     rec = h && { id: h.id, n: h.name, s: hbSubtitle(h), b: hbBody(h), x: { kind: "hb" } };
+  } else if (cat === "mybooks") {
+    const e = libEntry(id);
+    rec = e && { id: e.id, n: e.name, s: libSubtitle(e), b: libBody(e), x: { kind: e.kind } };
   } else {
     try { rec = await srd.getRecord(rulesEd(), cat, id); } catch (e) { d.innerHTML = `<p class="warn-text pad">${esc(e.message)}</p>`; return; }
   }
@@ -792,6 +958,8 @@ async function renderRulesDetail() {
       actions = `<button class="btn primary small" data-act="add-item" data-cat="${cat}" data-id="${esc(rec.id)}">Add to ${first}'s inventory</button>`;
     } else if (cat === "homebrew") {
       actions = `<button class="btn primary small" data-act="give-hb" data-id="${esc(rec.id)}">Add to ${first}'s inventory</button>`;
+    } else if (cat === "mybooks") {
+      actions = libActions(c, libEntry(id));
     } else if (cat === "conditions" && G.CONDITIONS.includes(rec.n)) {
       const on = (c.conditions || []).includes(rec.n);
       actions = `<button class="btn ${on ? "ghost" : "primary"} small" data-act="cond" data-k="${esc(rec.n)}">${on ? `Clear ${esc(rec.n)} from ${first}` : `Mark ${first} as ${esc(rec.n)}`}</button>`;
@@ -799,9 +967,28 @@ async function renderRulesDetail() {
   }
   d.innerHTML = `<button class="btn ghost small back" data-act="rules-back">Back to the list</button>
     <p class="eyebrow">${esc(rec.s)}</p><h2>${esc(rec.n)}</h2>
-    ${actions ? `<div class="row">${actions}</div>` : ""}
+    ${actions || cat === "mybooks" ? `<div class="row">${actions}${cat === "mybooks" ? `<button class="btn ghost small" data-act="dlg" data-k="lib" data-id="${esc(rec.id)}">Edit</button>` : ""}</div>` : ""}
     <div class="prose">${md(rec.b)}</div>
-    <p class="muted small src">${cat === "homebrew" ? "Homebrew" : esc(srd.EDITIONS[cat === "rules" ? rulesIndex?.rulesEdition || rulesEd() : rulesEd()].long)}</p>`;
+    <p class="muted small src">${cat === "mybooks" ? "From your own book, in My books. Only you can see this." : cat === "homebrew" ? "Homebrew" : esc(srd.EDITIONS[cat === "rules" ? rulesIndex?.rulesEdition || rulesEd() : rulesEd()].long)}</p>`;
+}
+
+/** Buttons for a My books entry: put it on the character where that makes sense. */
+function libActions(c, e) {
+  if (!c || !e) return "";
+  const first = esc(c.name.split(" ")[0]);
+  if (e.kind === "spell") {
+    return (c.spells || []).some((s) => s.src === "lib" && s.ref === e.id) ? `<span class="muted small">In ${first}'s spells</span>`
+      : `<button class="btn primary small" data-act="add-lib-spell" data-id="${esc(e.id)}">Add to ${first}'s spells</button>`;
+  }
+  if (e.kind === "item") return `<button class="btn primary small" data-act="add-lib-item" data-id="${esc(e.id)}">Add to ${first}'s inventory</button>`;
+  if (e.kind === "feat") {
+    return (c.feats || []).includes(e.id) ? `<button class="btn ghost small" data-act="feat-off" data-id="${esc(e.id)}">Take it off ${first}'s sheet</button>`
+      : `<button class="btn primary small" data-act="feat-on" data-id="${esc(e.id)}">${first} has this feat</button>`;
+  }
+  if (e.kind === "feature" || e.kind === "species" || e.kind === "background") {
+    return libForChar(c).includes(e) ? `<span class="muted small">Shown on ${first}'s sheet</span>` : "";
+  }
+  return "";
 }
 
 const VIEWS = { sheet: viewSheet, spells: viewSpells, inventory: viewInventory, journal: viewJournal, homebrew: viewHomebrew, rules: viewRules };
@@ -866,16 +1053,18 @@ const DIALOGS = {
 
   newchar: (d) => {
     const ed = d.ed || "2024";
+    const f = d.f || {};
     return `<h2>New character</h2>
     <form data-form="newchar" class="form">
       ${field("Name", `<input name="name" required autofocus placeholder="Wren Ashdown" autocomplete="off">`)}
       <fieldset class="seg-field"><legend>Rules edition</legend>
-        ${Object.entries(srd.EDITIONS).map(([k, v]) => `<label class="radio"><input type="radio" name="edition" value="${k}" ${ed === k ? "checked" : ""} data-act-change="newchar-ed"> ${v.long}</label>`).join("")}
+        ${Object.entries(srd.EDITIONS).map(([k, v]) => `<label class="radio"><input type="radio" name="edition" value="${k}" ${ed === k ? "checked" : ""} data-act-change="nc"> ${v.long}</label>`).join("")}
       </fieldset>
-      <div class="grid3">
-        ${field("Class", `<input name="cls" list="dlClasses" required placeholder="Rogue" autocomplete="off">`)}
-        ${field("Subclass", `<input name="sub" list="dlSubs" placeholder="Optional" autocomplete="off">`)}
-        ${field("Level", `<input name="level" inputmode="numeric" value="1">`)}
+      <div class="cls-pick">
+        ${field("Class", classSelect("nc-cls", `name="cls" data-act-change="nc"`, f.cls === OTHER ? "" : f.cls, f.cls === OTHER)
+          + (f.cls === OTHER ? `<input id="nc-cls-t" name="clsOther" required placeholder="Class name" aria-label="Class name" autocomplete="off" data-nc value="${esc(f.clsOther || "")}">` : ""))}
+        ${field("Level", `<input id="nc-level" name="level" inputmode="numeric" value="${esc(f.level ?? 1)}" data-nc>`)}
+        <label class="span" id="nc-sw">${newCharSub(d)}</label>
       </div>
       <div class="grid2">
         ${field(ed === "2024" ? "Species" : "Race", `<input name="species" list="dlSpecies" placeholder="Halfling" autocomplete="off">`)}
@@ -884,8 +1073,7 @@ const DIALOGS = {
       <fieldset><legend>Ability scores</legend><div class="grid6">
         ${G.ABILITIES.map(([k, n]) => field(G.ABBR[k], `<input name="${k}" inputmode="numeric" value="10" aria-label="${n}">`)).join("")}
       </div><p class="muted small">Standard array: 15, 14, 13, 12, 10, 8. Include bonuses from your species or background.</p></fieldset>
-      <datalist id="dlClasses">${G.CLASS_NAMES.map((n) => `<option value="${n}">`).join("")}</datalist>
-      <datalist id="dlSpecies"></datalist><datalist id="dlBackgrounds"></datalist><datalist id="dlSubs"></datalist>
+      <datalist id="dlSpecies"></datalist><datalist id="dlBackgrounds"></datalist>
       <div class="row end"><button type="button" class="btn ghost" data-act="close-dlg">Cancel</button><button class="btn primary">Create character</button></div>
     </form>`;
   },
@@ -893,11 +1081,12 @@ const DIALOGS = {
   details: () => {
     const c = active();
     const classes = c.classes.map((k, i) => `<div class="cls-row">
-        ${field("Class", inp("dc-n" + i, "name", k.name, { s: "cls:" + i, list: "dlClasses2" }))}
-        ${field("Subclass", inp("dc-s" + i, "sub", k.sub, { s: "cls:" + i }))}
+        ${field("Class", classSelect("dc-c" + i, `data-act-change="dc-cls" data-i="${i}"`, k.name, k.other)
+          + (k.other || (k.name.trim() && !officialClass(k.name)) ? inp("dc-n" + i, "name", k.name, { s: "cls:" + i, ph: "Class name", label: "Class name" }) : ""))}
         ${field("Level", inp("dc-l" + i, "level", k.level, { s: "cls:" + i, t: "num", num: true }))}
         ${field("Hit die", `<select id="dc-h${i}" data-f="hd" data-t="num" data-s="cls:${i}">${[6, 8, 10, 12].map((h) => `<option value="${h}" ${num(k.hd) === h ? "selected" : ""}>d${h}</option>`).join("")}</select>`)}
-        ${c.classes.length > 1 ? `<button class="x" data-act="del-class" data-i="${i}" aria-label="Remove class">×</button>` : ""}
+        ${c.classes.length > 1 ? `<button class="x" data-act="del-class" data-i="${i}" aria-label="Remove class">×</button>` : `<span></span>`}
+        <label class="span" id="dc-sw${i}">${detailsSub(c, i)}</label>
       </div>`).join("");
     return `<h2>Character details</h2>
       <div class="form">
@@ -913,7 +1102,6 @@ const DIALOGS = {
         <fieldset class="seg-field"><legend>Rules edition</legend>
           ${Object.entries(srd.EDITIONS).map(([k, v]) => `<label class="radio"><input type="radio" name="ded" data-f="edition" value="${k}" ${c.edition === k ? "checked" : ""}> ${v.long}</label>`).join("")}
         </fieldset>
-        <datalist id="dlClasses2">${G.CLASS_NAMES.map((n) => `<option value="${n}">`).join("")}</datalist>
         <p class="muted small">Changes save as you type. Changing a class's level doesn't change your max HP or spell slots by itself: use “Use it” under Hit points and “Fill slots from class levels” on the Spells tab.</p>
         <div class="row end"><button class="btn primary" data-act="close-dlg">Done</button></div>
       </div>`;
@@ -977,11 +1165,71 @@ const DIALOGS = {
         ${field("Value", `<input name="value" value="${esc(h.value)}" placeholder="Priceless, 500 gp…">`)}
         ${field("Where it came from", `<input name="origin" list="dlSess" value="${esc(h.origin)}" placeholder="Reward from the Abbot, session 4">`)}
       </div>
+      ${field("Book (if it's from one)", `<input name="source" list="dlBooks2" value="${esc(h.source)}" placeholder="Leave empty for homebrew" autocomplete="off">`)}
+      <datalist id="dlBooks2">${LIB_BOOKS.map((b) => `<option value="${esc(b)}">`).join("")}</datalist>
       <datalist id="dlSess">${sessions.map((s) => `<option value="Session ${esc(s.num)}: ${esc(s.title)}">`).join("")}</datalist>
       <datalist id="dlDmg">${["Acid", "Bludgeoning", "Cold", "Fire", "Force", "Lightning", "Necrotic", "Piercing", "Poison", "Psychic", "Radiant", "Slashing", "Thunder"].map((n) => `<option value="${n}">`).join("")}</datalist>
       ${!d.id && c ? `<label class="inline"><input type="checkbox" name="give" checked> Put it in ${esc(c.name)}'s inventory</label>` : ""}
       <div class="row end"><button type="button" class="btn ghost" data-act="close-dlg">Cancel</button><button class="btn primary">${d.id ? "Save item" : "Create item"}</button></div>
     </form>`;
+  },
+
+  lib: (d) => {
+    const e = d.id ? libEntry(d.id) || {} : { kind: d.kindPre || "spell", cls: d.cls || "", sub: d.sub || "" };
+    const kind = d.kind2 || e.kind || "spell";
+    const opt = (list, v) => list.map(([k, n]) => `<option value="${esc(k)}" ${String(k) === String(v) ? "selected" : ""}>${esc(n)}</option>`).join("");
+    const pair = (l) => l.map((x) => [x, x]);
+    const cls = d.cls2 ?? e.cls ?? "";
+    return `<h2>${d.id ? "Edit" : "Add from my books"}</h2>
+    <p class="muted small">Type it in from a book you own. It's private to you, saved with your characters and included in backups.</p>
+    <form data-form="lib" class="form" data-kind="${esc(kind)}">
+      <div class="grid2">
+        ${field("What is it?", `<select name="kind" data-act-change="lib-kind">${opt(LIB_KINDS, kind)}</select>`)}
+        ${field("Name", `<input name="name" required value="${esc(e.name)}" autocomplete="off" ${d.id ? "" : "autofocus"}>`)}
+      </div>
+      <div class="grid-src">
+        ${field("Book", `<input name="source" list="dlBooks" value="${esc(e.source)}" placeholder="Xanathar's Guide to Everything" autocomplete="off">`)}
+        ${field("Page", `<input name="page" inputmode="numeric" value="${esc(e.page)}">`)}
+      </div>
+      <fieldset class="only-spell"><legend>Spell</legend>
+        <div class="grid4">
+          ${field("Level", `<select name="lvl">${opt([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((l) => [l, l ? l : "Cantrip"]), num(e.lvl))}</select>`)}
+          ${field("School", `<select name="school">${opt([["", "—"], ...pair(SCHOOLS)], e.school || "")}</select>`)}
+          ${field("Casting time", `<input name="ct" value="${esc(e.ct ?? "1 action")}">`)}
+          ${field("Range", `<input name="range" value="${esc(e.range)}" placeholder="60 feet">`)}
+          ${field("Components", `<input name="comps" value="${esc(e.comps)}" placeholder="V, S, M">`)}
+          ${field("Duration", `<input name="dur" value="${esc(e.dur ?? "Instantaneous")}">`)}
+          ${field("Classes", `<input name="classes" value="${esc(e.classes)}" placeholder="Sorcerer, Wizard">`, "span2")}
+        </div>
+        <div class="row"><label class="inline"><input type="checkbox" name="conc" ${e.conc ? "checked" : ""}> Concentration</label><label class="inline"><input type="checkbox" name="rit" ${e.rit ? "checked" : ""}> Ritual</label></div>
+      </fieldset>
+      <fieldset class="only-feature"><legend>Who gets it</legend>
+        <div class="grid3">
+          ${field("Class", `<select name="cls" data-act-change="lib-cls"><option value="">Choose a class</option>${opt(pair(G.CLASS_NAMES), cls)}</select>`)}
+          ${field("Subclass (if any)", `<input name="sub" list="dlLibSub" value="${esc(e.sub)}" autocomplete="off" placeholder="Leave empty for the base class">`)}
+          ${field("Class level", `<input name="lvl2" inputmode="numeric" value="${esc(e.kind === "feature" ? e.lvl ?? "" : "")}" placeholder="3">`)}
+        </div>
+        <span class="field-msg" id="lib-sub-msg"></span>
+        <datalist id="dlLibSub">${SC.subclassesFor(cls, active()?.edition || "2024").map((x) => `<option value="${esc(x.name)}">`).join("")}</datalist>
+      </fieldset>
+      <p class="only-item muted small">Need a weapon or armor with its bonuses worked out on your sheet? Make it under Homebrew instead and put the book in “Book”.</p>
+      ${field("Text", `<textarea name="text" rows="8" class="tall" placeholder="What it says, in the book's words or your own. **Bold**, *italic* and - lists work.">${esc(e.text)}</textarea>`)}
+      <datalist id="dlBooks">${LIB_BOOKS.map((b) => `<option value="${esc(b)}">`).join("")}</datalist>
+      <div class="row between">
+        ${d.id ? `<button type="button" class="btn ghost danger-text" data-act="del-lib" data-id="${esc(d.id)}">Delete</button>` : "<span></span>"}
+        <span class="row"><button type="button" class="btn ghost" data-act="close-dlg">Cancel</button><button class="btn primary">${d.id ? "Save" : "Add to My books"}</button></span>
+      </div>
+    </form>`;
+  },
+
+  libview: (d) => {
+    const e = libEntry(d.id);
+    if (!e) return `<p>That entry was deleted from My books.</p>`;
+    const c = active();
+    return `<p class="eyebrow">${esc(libSubtitle(e))}</p><h2>${esc(e.name)}</h2>
+      <div class="prose">${md(libBody(e)) || `<p class="muted">No text yet.</p>`}</div>
+      <div class="row between"><span class="row">${libActions(c, e)}</span>
+        <span class="row"><button class="btn ghost" data-act="dlg" data-k="lib" data-id="${esc(e.id)}">Edit</button><button class="btn primary" data-act="close-dlg">Done</button></span></div>`;
   },
 
   customitem: () => `<h2>Add an item</h2>
@@ -1086,7 +1334,7 @@ const DIALOGS = {
   },
 
   importconfirm: (d) => `<h2>Import this backup?</h2>
-    <p>It has ${d.counts.chars} character${d.counts.chars === 1 ? "" : "s"}, ${d.counts.sess} session recap${d.counts.sess === 1 ? "" : "s"} and ${d.counts.hb} homebrew item${d.counts.hb === 1 ? "" : "s"}.</p>
+    <p>It has ${d.counts.chars} character${d.counts.chars === 1 ? "" : "s"}, ${d.counts.sess} session recap${d.counts.sess === 1 ? "" : "s"}, ${d.counts.hb} homebrew item${d.counts.hb === 1 ? "" : "s"} and ${d.counts.lib} ${d.counts.lib === 1 ? "entry" : "entries"} from My books.</p>
     <p class="muted small">Anything with the same id is replaced by the backup's version. Everything else you have stays.</p>
     <div class="row end"><button class="btn ghost" data-act="close-dlg">Cancel</button><button class="btn primary" data-act="import-yes" autofocus>Import</button></div>`,
 };
@@ -1099,6 +1347,9 @@ async function fillRecord(it) {
   if (it.src === "hb") {
     const h = homebrew().find((x) => x.id === it.ref);
     html = h ? md(hbBody(h)) : `<p class="muted">This homebrew item was deleted from the library.</p>`;
+  } else if (it.src === "lib") {
+    const e = libEntry(it.ref);
+    html = e ? md(libBody(e)) + `<p class="muted small">${esc(libSubtitle(e))}</p>` : `<p class="muted">This was deleted from My books.</p>`;
   } else if (it.custom) {
     html = md(it.custom.desc || "") || `<p class="muted">No description.</p>`;
   } else if (it.ref) {
@@ -1124,10 +1375,14 @@ async function fillPick() {
       const { list: all } = await srd.loadCat(ed, "spells");
       entries = all.filter((r) => (d.lvl == null || d.lvl === "" || String(r.x.lvl) === d.lvl) && (!d.cls || r.x.classes.includes(d.cls)) && srd.score(r.n, q) >= 0)
         .map((r) => ({ cat: "spells", r, sc: srd.score(r.n, q) }));
+      const mine = library().filter((e) => e.kind === "spell" && (d.lvl == null || d.lvl === "" || String(num(e.lvl)) === d.lvl)
+        && (!d.cls || String(e.classes || "").toLowerCase().includes(d.cls.toLowerCase())) && srd.score(e.name, q) >= 0);
+      entries.push(...mine.map((e) => ({ cat: "mybooks", r: { id: e.id, n: e.name, s: libSubtitle(e), b: libBody(e) }, sc: srd.score(e.name, q) })));
     } else {
       const [eq, mi] = await Promise.all([srd.loadCat(ed, "equipment"), srd.loadCat(ed, "magic-items")]);
       const hb = homebrew().map((h) => ({ cat: "homebrew", r: { id: h.id, n: h.name, s: hbSubtitle(h), b: hbBody(h) }, sc: srd.score(h.name, q) }));
-      entries = [...hb, ...eq.list.map((r) => ({ cat: "equipment", r, sc: srd.score(r.n, q) })), ...mi.list.map((r) => ({ cat: "magic-items", r, sc: srd.score(r.n, q) }))]
+      const mine = library().filter((e) => e.kind === "item").map((e) => ({ cat: "mybooks", r: { id: e.id, n: e.name, s: libSubtitle(e), b: libBody(e) }, sc: srd.score(e.name, q) }));
+      entries = [...mine, ...hb, ...eq.list.map((r) => ({ cat: "equipment", r, sc: srd.score(r.n, q) })), ...mi.list.map((r) => ({ cat: "magic-items", r, sc: srd.score(r.n, q) }))]
         .filter((e) => e.sc >= 0);
     }
   } catch (e) {
@@ -1136,14 +1391,15 @@ async function fillPick() {
   }
   if (!S.dlg || S.dlg.seq !== seq || !$("#pickList")) return;
   entries.sort((a, b) => a.sc - b.sc || a.r.n.localeCompare(b.r.n));
-  const have = new Set((c.spells || []).map((s) => s.ref));
+  const have = new Set((c.spells || []).map((s) => s.ref).filter(Boolean));
   $("#pickList").innerHTML = entries.slice(0, 150).map(({ cat, r }) => {
     const open = d.open === cat + ":" + r.id;
-    const added = cat === "spells" && have.has(r.id);
+    const added = (cat === "spells" || (cat === "mybooks" && d.mode === "spells")) && have.has(r.id);
+    const act = cat === "spells" ? "add-spell" : cat === "homebrew" ? "give-hb" : cat === "mybooks" ? (d.mode === "spells" ? "add-lib-spell" : "add-lib-item") : "add-item";
     return `<li class="${open ? "open" : ""}">
       <div class="pick-row"><button class="pick-name" data-act="pick-open" data-key="${esc(cat + ":" + r.id)}" aria-expanded="${open}"><b>${esc(r.n)}</b>
-        <small>${cat === "homebrew" ? `<span class="tag hb">Homebrew</span> ` : ""}${esc(r.s)}</small></button>
-      ${added ? `<span class="muted small">Added</span>` : `<button class="btn primary small" data-act="${cat === "spells" ? "add-spell" : cat === "homebrew" ? "give-hb" : "add-item"}" data-cat="${cat}" data-id="${esc(r.id)}">Add</button>`}</div>
+        <small>${cat === "homebrew" ? `<span class="tag hb">Homebrew</span> ` : cat === "mybooks" ? `<span class="tag book">My books</span> ` : ""}${esc(r.s)}</small></button>
+      ${added ? `<span class="muted small">Added</span>` : `<button class="btn primary small" data-act="${act}" data-cat="${cat}" data-id="${esc(r.id)}">Add</button>`}</div>
       ${open ? `<div class="prose">${md(r.b)}</div>` : ""}
     </li>`;
   }).join("") || `<li class="muted">Nothing matches.</li>`;
@@ -1158,8 +1414,6 @@ async function fillNewChar() {
     const opts = (cat) => (idx[cat] || []).map(([, n]) => `<option value="${esc(n)}">`).join("");
     if ($("#dlSpecies")) $("#dlSpecies").innerHTML = opts("species");
     if ($("#dlBackgrounds")) $("#dlBackgrounds").innerHTML = opts("backgrounds");
-    const cls = await srd.loadCat(ed, "classes");
-    if ($("#dlSubs")) $("#dlSubs").innerHTML = cls.list.flatMap((r) => r.x.subs || []).map((n) => `<option value="${esc(n)}">`).join("");
   } catch { /* lists are only suggestions */ }
 }
 
@@ -1293,6 +1547,8 @@ const ACT = {
   dlg: (el) => {
     const k = el.dataset.k;
     if (k === "newchar") return openDlg({ kind: "newchar", ed: "2024", after: fillNewChar });
+    if (k === "lib") return openDlg({ kind: "lib", id: el.dataset.id, kindPre: el.dataset.kind, cls: el.dataset.cls, sub: el.dataset.sub });
+    if (k === "libview") return openDlg({ kind: "libview", id: el.dataset.id });
     if (k === "item") return openDlg({ kind: "item", id: el.dataset.id, after: () => { const it = active().inventory.find((i) => i.uid === el.dataset.id); it && fillRecord(it); } });
     if (k === "spell") return openDlg({ kind: "spell", id: el.dataset.id, after: () => { const sp = active().spells.find((i) => i.uid === el.dataset.id); sp && fillRecord({ ...sp, cat: "spells" }); } });
     if (k === "pick") return openDlg({ kind: "pick", mode: el.dataset.mode, q: "", after: fillPick });
@@ -1445,6 +1701,38 @@ const ACT = {
     else if (S.tab === "rules") renderRulesDetail();
     else renderView();
   },
+  "add-lib-spell": (el) => {
+    const c = ensureArrays(active());
+    const e = libEntry(el.dataset.id);
+    if (!c || !e) return;
+    if (c.spells.some((s) => s.src === "lib" && s.ref === e.id)) return toast(`${e.name} is already in your spells.`);
+    c.spells.push({ uid: uid(), src: "lib", ref: e.id, name: e.name, lvl: num(e.lvl), school: e.school, ct: e.ct, range: e.range, dur: e.dur, conc: !!e.conc, rit: !!e.rit, prepared: false, notes: "" });
+    saveChar(c);
+    toast(`Added ${e.name} to ${c.name}'s spells.`);
+    afterLibChange();
+  },
+  "add-lib-item": (el) => {
+    const c = ensureArrays(active());
+    const e = libEntry(el.dataset.id);
+    if (!c || !e) return;
+    const same = c.inventory.find((i) => i.src === "lib" && i.ref === e.id);
+    if (same) same.qty = num(same.qty, 1) + 1;
+    else c.inventory.push({ uid: uid(), name: e.name, qty: 1, wt: 0, equipped: false, attuned: false, src: "lib", ref: e.id });
+    saveChar(c);
+    toast(same ? `${c.name} now has ${same.qty} × ${e.name}.` : `Added ${e.name} to ${c.name}'s inventory.`);
+    afterLibChange();
+  },
+  "feat-on": (el) => setFeat(el.dataset.id || el.value, true),
+  "feat-off": (el) => setFeat(el.dataset.id, false),
+  "del-lib": (el) => {
+    const e = libEntry(el.dataset.id);
+    if (!e) return;
+    confirmDlg(`Delete ${e.name}?`, "It will be removed from My books. Spells and items that came from it keep their names but lose the text.", "Delete", () => {
+      store.del("lib-" + e.id);
+      if (R.sel?.cat === "mybooks" && R.sel.id === e.id) R.sel = null;
+      render();
+    });
+  },
   "add-item": async (el) => {
     const c = ensureArrays(active());
     const ed = S.dlg?.kind === "pick" ? c.edition : S.tab === "rules" ? rulesEd() : c.edition;
@@ -1494,7 +1782,7 @@ const ACT = {
       render();
     });
   },
-  "add-class": () => { const c = active(); c.classes.push({ name: "", sub: "", level: 1, hd: 8 }); saveChar(c); renderDlg(); renderHeader(); },
+  "add-class": () => { const c = active(); c.classes.push({ name: "", sub: "", level: 1, hd: 8 }); saveChar(c); renderDlg(); renderHeader(); $("#dc-c" + (c.classes.length - 1))?.focus(); },
   "del-class": (el) => { const c = active(); c.classes.splice(Number(el.dataset.i), 1); saveChar(c); renderDlg(); render(); },
   "rules-cat": (el) => {
     R.cat = el.dataset.cat; R.q = ""; R.sel = null; R.fLvl = R.fCls = R.fRar = R.fKind = "";
@@ -1533,8 +1821,8 @@ const ACT = {
         const data = JSON.parse(await file.text());
         const recs = data.records || data;
         const ks = Object.keys(recs);
-        const counts = { chars: ks.filter((k) => k.startsWith("char-")).length, sess: ks.filter((k) => k.startsWith("sess-")).length, hb: ks.filter((k) => k.startsWith("hb-")).length };
-        if (!counts.chars && !counts.sess && !counts.hb) throw new Error("no characters");
+        const counts = { chars: ks.filter((k) => k.startsWith("char-")).length, sess: ks.filter((k) => k.startsWith("sess-")).length, hb: ks.filter((k) => k.startsWith("hb-")).length, lib: ks.filter((k) => k.startsWith("lib-")).length };
+        if (!counts.chars && !counts.sess && !counts.hb && !counts.lib) throw new Error("no characters");
         openDlg({ kind: "importconfirm", counts, recs });
       } catch {
         toast("That file isn't an Adventurer's Ledger backup.");
@@ -1608,9 +1896,20 @@ const FORMS = {
   },
   newchar: (form, data) => {
     const abil = Object.fromEntries(G.ABILITIES.map(([k]) => [k, clamp(num(data.get(k), 10), 1, 30)]));
+    const cls = String((data.get("cls") === OTHER ? data.get("clsOther") : data.get("cls")) || "").trim();
+    const sv = data.get("sub");
+    const sub = String((sv === CUSTOM || sv == null ? data.get("subOther") : sv) || "").trim();
+    const level = clamp(num(data.get("level"), 1), 1, 20);
+    const check = SC.checkSubclass(cls, sub, level, data.get("edition"));
+    if (!check.ok) {
+      const m = $("#nc-sub-msg");
+      if (m) { m.textContent = check.msg + (check.kind === "level" ? " Raise the level or leave the subclass empty." : " Pick one from the list."); m.className = "field-msg bad"; }
+      ($("#nc-sub-t") || $("#nc-sub"))?.focus();
+      return;
+    }
     const c = newCharacter({
-      name: data.get("name").trim(), edition: data.get("edition"), cls: data.get("cls").trim(), sub: data.get("sub").trim(),
-      level: data.get("level"), species: data.get("species").trim(), background: data.get("background").trim(), abil,
+      name: data.get("name").trim(), edition: data.get("edition"), cls, sub,
+      level, species: data.get("species").trim(), background: data.get("background").trim(), abil,
     });
     if (S.sample) S.sample = null; // a real character replaces the untouched sample
     store.put("char-" + c.id, c);
@@ -1655,7 +1954,7 @@ const FORMS = {
       ac: type === "Armor" || type === "Shield" ? num(data.get("ac"), 0) || (type === "Shield" ? 2 : 0) : 0,
       acat: type === "Armor" ? data.get("acat") : type === "Shield" ? "Shield" : "",
       acBonus: num(data.get("acBonus"), 0), charges: num(data.get("charges"), 0), recharge: data.get("recharge").trim(),
-      wt: num(data.get("wt"), 0), value: data.get("value").trim(), origin: data.get("origin").trim(), updated: Date.now(),
+      wt: num(data.get("wt"), 0), value: data.get("value").trim(), origin: data.get("origin").trim(), source: String(data.get("source") || "").trim(), updated: Date.now(),
     });
     saveHb(h);
     const c = active();
@@ -1672,6 +1971,33 @@ const FORMS = {
     }
     closeDlg(); render();
     toast(existing ? "Homebrew item saved." : `${h.name} created${!existing && data.get("give") && c ? ` and added to ${c.name}'s inventory` : ""}.`);
+  },
+  lib: (form, data) => {
+    const d = S.dlg;
+    const kind = data.get("kind");
+    if (kind === "feature" && !libSubCheck(form)) { form.elements.sub.focus(); return; }
+    const existing = d.id ? libEntry(d.id) : null;
+    const e = existing ? { ...existing } : { id: uid(), created: Date.now() };
+    const str = (k) => String(data.get(k) || "").trim();
+    Object.assign(e, { kind, name: str("name"), source: str("source"), page: str("page"), text: str("text"), updated: Date.now() });
+    for (const k of ["lvl", "school", "ct", "range", "comps", "dur", "classes", "conc", "rit", "cls", "sub"]) delete e[k];
+    if (kind === "spell") Object.assign(e, { lvl: num(data.get("lvl"), 0), school: str("school"), ct: str("ct"), range: str("range"), comps: str("comps"),
+      dur: str("dur"), classes: str("classes"), conc: !!data.get("conc"), rit: !!data.get("rit") });
+    if (kind === "feature") Object.assign(e, { cls: str("cls"), sub: str("sub"), lvl: num(data.get("lvl2"), 1) });
+    saveLib(e);
+    // spells already on characters pick up the new details
+    if (existing && kind === "spell") for (const ch of storedChars()) {
+      let changed = false;
+      for (const sp of ch.spells || []) if (sp.src === "lib" && sp.ref === e.id) {
+        Object.assign(sp, { name: e.name, lvl: e.lvl, school: e.school, ct: e.ct, range: e.range, dur: e.dur, conc: e.conc, rit: e.rit });
+        changed = true;
+      }
+      if (changed) saveChar(ch);
+    }
+    closeDlg();
+    if (S.tab === "rules") { R.sel = { cat: "mybooks", id: e.id }; if (!R.q) R.cat = "mybooks"; }
+    render();
+    toast(existing ? "Saved." : `${e.name} added to My books.`);
   },
   customitem: (form, data) => {
     const c = ensureArrays(active());
@@ -1714,9 +2040,25 @@ document.addEventListener("input", (e) => {
     if (el.dataset.q === "pick") { S.dlg.q = v; S.dlg.open = null; fillPick(); }
     return;
   }
+  if (el.name === "sub" && el.form?.dataset.form === "lib") { libSubCheck(el.form); return; }
+  if ("nc" in el.dataset && S.dlg?.kind === "newchar") {
+    // New character: keep the subclass list in step with the class and level.
+    const d = S.dlg;
+    d.f = Object.fromEntries(new FormData(el.form));
+    if (el.name === "subOther") showSubCheck("nc-sub", d.f.cls === OTHER ? d.f.clsOther : d.f.cls, el.value, d.f.level, d.ed);
+    else $("#nc-sw").innerHTML = newCharSub(d);
+    return;
+  }
   if (el.dataset.f && el.type !== "checkbox" && el.type !== "radio" && el.tagName !== "SELECT") {
     bindField(el);
     if ("live" in el.dataset) scheduleView();
+    const m = /^cls:(\d+)$/.exec(el.dataset.s || "");
+    if (m && S.dlg?.kind === "details") {
+      const c = active();
+      const k = c.classes[+m[1]];
+      if (el.dataset.f === "sub") showSubCheck("dc-s" + m[1], k.name, k.sub, k.level, c.edition);
+      else $("#dc-sw" + m[1]).innerHTML = detailsSub(c, +m[1]);
+    }
   }
 });
 
@@ -1725,7 +2067,17 @@ document.addEventListener("change", (e) => {
   if (el.dataset.rf) { R[el.dataset.rf] = el.value; renderRulesList(); return; }
   if (el.dataset.pf) { S.dlg[el.dataset.pf] = el.value; fillPick(); return; }
   if (el.dataset.actChange === "rules-full") { R.full = el.checked; if (R.q) renderRulesList(); return; }
-  if (el.dataset.actChange === "newchar-ed") { S.dlg.ed = el.value; const form = el.form; const keep = new FormData(form); renderDlg(); restoreForm(keep); fillNewChar(); return; }
+  if (el.dataset.actChange === "nc") { newCharChanged(el); return; }
+  if (el.dataset.actChange === "lib-kind") { el.form.dataset.kind = el.value; return; }
+  if (el.dataset.actChange === "lib-cls") {
+    const dl = $("#dlLibSub");
+    if (dl) dl.innerHTML = SC.subclassesFor(el.value, active()?.edition || "2024").map((x) => `<option value="${esc(x.name)}">`).join("");
+    libSubCheck(el.form);
+    return;
+  }
+  if (el.dataset.actChange === "feat-on") { setFeat(el.value, true); return; }
+  if (el.dataset.actChange === "dc-cls") { setClass(+el.dataset.i, el.value); return; }
+  if (el.dataset.actChange === "dc-sub") { setSubclass(+el.dataset.i, el.value); return; }
   if (el.dataset.actChange === "hb-type") { el.form.dataset.type = el.value.toLowerCase(); return; }
   if (!el.dataset.f) return;
   if (el.type === "checkbox" || el.type === "radio" || el.tagName === "SELECT") {
@@ -1737,13 +2089,90 @@ document.addEventListener("change", (e) => {
   }
 });
 
+function setFeat(id, on) {
+  const c = active();
+  if (!c || !id) return;
+  c.feats = (c.feats || []).filter((x) => x !== id);
+  if (on) c.feats.push(id);
+  saveChar(c);
+  afterLibChange();
+}
+
+function afterLibChange() {
+  if (S.dlg?.kind === "pick") return fillPick();
+  if (S.dlg) renderDlg();
+  if (S.tab === "rules") { const cats = $("#rcats"); if (cats) cats.innerHTML = rulesCats(); renderRulesList(); renderRulesDetail(); }
+  else renderView();
+  renderHeader();
+}
+
 function restoreForm(fd) {
   const form = dlgBody.querySelector("form");
   if (!form) return;
   for (const [k, v] of fd.entries()) {
     const el = form.elements[k];
-    if (el && el.type !== "radio" && !(el instanceof RadioNodeList)) el.value = v;
+    // Selects are drawn from the dialog state, so only typed values come back.
+    if (el && el.type !== "radio" && el.tagName !== "SELECT" && !(el instanceof RadioNodeList)) el.value = v;
   }
+}
+
+/** My books feature: say so if the subclass belongs to another class. */
+function libSubCheck(form) {
+  const m = $("#lib-sub-msg");
+  if (!m) return true;
+  const cls = form.elements.cls.value;
+  const sub = form.elements.sub.value.trim();
+  const owners = sub ? SC.subclassOwners(sub) : [];
+  const bad = cls && sub && !SC.findSubclass(cls, sub) && owners.length;
+  m.textContent = bad ? `${sub} is a ${owners.join(" or ")} subclass, not a ${cls} one.` : "";
+  m.className = "field-msg " + (bad ? "bad" : "");
+  return !bad;
+}
+
+/** New character: edition, class or subclass picked. Redraw with the right subclass list. */
+function newCharChanged(el) {
+  const d = S.dlg;
+  const keep = new FormData(el.form);
+  const prev = d.f || {};
+  d.f = Object.fromEntries(keep);
+  d.ed = d.f.edition || d.ed;
+  if (el.name === "cls" && el.value !== prev.cls) { d.f.sub = ""; d.f.subOther = ""; keep.delete("subOther"); }
+  renderDlg();
+  restoreForm(keep);
+  if (el.name === "cls" && el.value === OTHER) $("#nc-cls-t")?.focus();
+  if (el.name === "sub" && el.value === CUSTOM) $("#nc-sub-t")?.focus();
+  if (el.name === "edition") fillNewChar();
+}
+
+/** Character details: a class picked from the list. */
+function setClass(i, v) {
+  const c = active();
+  const k = c?.classes[i];
+  if (!k) return;
+  if (v === OTHER) { k.other = true; if (officialClass(k.name)) k.name = ""; }
+  else { delete k.other; k.name = v; k.hd = G.classInfo(v)?.hd || k.hd; }
+  // A subclass printed for a different class doesn't come along.
+  if (k.sub && !SC.findSubclass(k.name, k.sub) && SC.subclassOwners(k.sub).length) { k.sub = ""; delete k.subCustom; }
+  saveChar(c);
+  renderDlg();
+  if (v === OTHER) $("#dc-n" + i)?.focus();
+  renderHeader();
+  renderNotice();
+  requestAnimationFrame(() => renderView());
+}
+
+/** Character details: a subclass picked from the list. */
+function setSubclass(i, v) {
+  const c = active();
+  const k = c?.classes[i];
+  if (!k) return;
+  if (v === CUSTOM) { k.subCustom = true; if (SC.findSubclass(k.name, k.sub)) k.sub = ""; }
+  else { delete k.subCustom; k.sub = v; }
+  saveChar(c);
+  renderDlg();
+  if (v === CUSTOM) $("#dc-s" + i + "-t")?.focus();
+  renderHeader();
+  renderNotice();
 }
 
 document.addEventListener("submit", (e) => {

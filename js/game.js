@@ -21,8 +21,9 @@ export const CONDITIONS = [
   "Paralyzed", "Petrified", "Poisoned", "Prone", "Restrained", "Stunned", "Unconscious",
 ];
 
-// Hit die, saving throws, spellcasting ability and caster type for the 12 classes.
+// Hit die, saving throws, spellcasting ability and caster type for the 13 classes.
 export const CLASS_INFO = {
+  artificer: { hd: 8, saves: ["con", "int"], spell: "int", caster: "artificer" },
   barbarian: { hd: 12, saves: ["str", "con"] },
   bard: { hd: 8, saves: ["dex", "cha"], spell: "cha", caster: "full" },
   cleric: { hd: 8, saves: ["wis", "cha"], spell: "wis", caster: "full" },
@@ -91,7 +92,8 @@ export function slotTable(c, srdClasses) {
     if (rec?.x?.slots && rec.x.slots[lvl]) slots = rec.x.slots[lvl];
     else {
       const t = casterType(k);
-      const cl = t === "full" ? lvl : t === "half" ? (c.edition === "2014" && lvl < 2 ? 0 : Math.ceil(lvl / 2)) : Math.floor(lvl / 3);
+      const cl = t === "full" ? lvl : t === "artificer" ? Math.ceil(lvl / 2)
+        : t === "half" ? (c.edition === "2014" && lvl < 2 ? 0 : Math.ceil(lvl / 2)) : Math.floor(lvl / 3);
       slots = FULL[Math.min(20, cl)] || [];
     }
   } else if (casters.length) {
@@ -99,7 +101,9 @@ export function slotTable(c, srdClasses) {
     for (const k of casters) {
       const lvl = num(k.level, 0);
       const t = casterType(k);
-      cl += t === "full" ? lvl : t === "half" ? (c.edition === "2024" ? Math.ceil(lvl / 2) : Math.floor(lvl / 2)) : Math.floor(lvl / 3);
+      // Artificers always round up; other half casters round down on the 2014 rules.
+      cl += t === "full" ? lvl : t === "artificer" ? Math.ceil(lvl / 2)
+        : t === "half" ? (c.edition === "2024" ? Math.ceil(lvl / 2) : Math.floor(lvl / 2)) : Math.floor(lvl / 3);
     }
     slots = FULL[Math.min(20, cl)] || [];
   }

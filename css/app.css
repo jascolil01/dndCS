@@ -190,6 +190,7 @@ legend { font-weight: 700; font-size: 15px; padding: 0 6px; }
 .tag { display: inline-block; padding: 0 7px; border-radius: 6px; font-size: 12px; font-weight: 800; border: 1px solid var(--line); color: var(--muted); line-height: 1.6; vertical-align: 1px; }
 .tag.magic { color: var(--teal); border-color: var(--teal); }
 .tag.hb { color: var(--gold); border-color: var(--gold); }
+.tag.book { color: var(--red); border-color: var(--red); }
 
 /* ------------------------------------------------------------ sheet */
 .sheet {
@@ -335,6 +336,22 @@ button.big-stat:hover b { color: var(--red); }
 form[data-type] .only-weapon, form[data-type] .only-armor { display: none; }
 form[data-type="weapon"] .only-weapon, form[data-type="ammunition"] .only-weapon { display: block; }
 form[data-type="armor"] .only-armor, form[data-type="shield"] .only-armor { display: block; }
+form[data-kind] .only-spell, form[data-kind] .only-feature, form[data-kind] .only-item { display: none; }
+form[data-kind="spell"] .only-spell, form[data-kind="feature"] .only-feature, form[data-kind="item"] .only-item { display: block; }
+.grid-src { display: grid; gap: 10px 12px; grid-template-columns: minmax(0, 1fr) 110px; }
+.grid4 > .span2 { grid-column: span 2; }
+.only-feature .field-msg { display: block; margin-top: 8px; }
+.only-feature .field-msg:empty { display: none; }
+.lib-top { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.lib-top p { margin: 0; }
+.libfeat-list { list-style: none; margin: 0 0 10px; padding: 0; }
+.libfeat-list li { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); }
+.link-row { flex: 1; text-align: left; background: none; border: 0; padding: 8px 2px; cursor: pointer; min-height: 44px; }
+.link-row b { display: block; color: var(--red); }
+.link-row small { color: var(--muted); }
+.link-row:hover b { text-decoration: underline; text-underline-offset: 3px; }
+.libfeat .row { margin-bottom: 10px; }
+select.small-sel { width: auto; min-height: 36px; padding: 4px 10px; font-size: 15px; }
 
 /* ------------------------------------------------------------ rules */
 .rules-top { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; }
@@ -389,7 +406,19 @@ form[data-type="armor"] .only-armor, form[data-type="shield"] .only-armor { disp
 .form { display: flex; flex-direction: column; gap: 12px; }
 .seg-field { display: flex; flex-wrap: wrap; gap: 6px 18px; }
 .radio { flex-direction: row; align-items: center; gap: 8px; color: var(--ink); font-size: 16px; min-height: 36px; }
-.cls-row { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.4fr) minmax(0, 0.6fr) minmax(0, 0.7fr) auto; gap: 8px; align-items: end; margin-bottom: 10px; }
+.cls-row { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.6fr) minmax(0, 0.7fr) auto; gap: 8px; align-items: end; margin-bottom: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.cls-row:last-of-type { border-bottom: 0; padding-bottom: 0; }
+.cls-pick { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 10px 12px; align-items: end; }
+.cls-row .span, .cls-pick .span { grid-column: 1 / -1; }
+.cls-row label > select + input, .cls-pick label > select + input { margin-top: 4px; }
+.field-msg { font-size: 14px; font-weight: 500; color: var(--muted); }
+.field-msg:empty { display: none; }
+.field-msg.warn { color: var(--ink); }
+.field-msg.warn::before, .field-msg.bad::before { content: "⚠ "; color: var(--gold); }
+.field-msg.bad::before { color: var(--red); }
+.field-msg.bad { color: var(--red); font-weight: 700; }
+.notice.rule { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.notice.rule:not(.warn) { border-color: var(--gold); }
 .char-list { list-style: none; padding: 0; margin: 0 0 8px; }
 .char-list li { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); }
 .char-list li.cur .char-pick b { color: var(--red); }

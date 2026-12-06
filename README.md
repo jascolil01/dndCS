@@ -27,6 +27,16 @@ and the full open rules reference for both the 2014 and 2024 rules.
   class features, species, backgrounds, feats, conditions and the core rules.
   Switch between the 2014 and 2024 rules. Add spells and items to your character
   from the page you're reading.
+- **My books.** Type in spells, class and subclass features, feats, species,
+  backgrounds, items and rules from books you own. They show up in the Rules
+  search, spells and items can go on your character, and features appear on your
+  sheet once your class and subclass reach that level. Private to you, and
+  included in backups.
+- **Class and subclass rules.** Each class only offers its own subclasses (from
+  the Player's Handbooks and the other official books), and the subclass unlocks
+  at the right level for your rules edition. A subclass from another class is
+  refused, or flagged on the sheet if it was typed in by hand. Artificer is
+  included, with its spell slots.
 - **Several characters**, each on the 2014 or 2024 rules.
 - **Backups.** Export everything to a JSON file and import it on another device.
 
@@ -61,7 +71,12 @@ doesn't include the rules chapters (combat, adventuring and so on) yet, so the
 
 The SRD is the part of the rules Wizards of the Coast releases for free. Most
 subclasses, backgrounds, feats, spells and monsters from the paid books are not
-in it. Add anything else you need as homebrew, a custom spell or a custom item.
+in it, and this project doesn't copy them in: that text is copyrighted. Add what
+you need from your own books under **Rules → My books**, which stays in your own
+storage and is never part of the site.
+
+`js/subclasses.js` lists subclass names and the books they appear in (names
+only, no rules text) so the app can tell which class each one belongs to.
 
 To rebuild the data after the upstream project updates:
 

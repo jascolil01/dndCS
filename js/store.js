@@ -158,7 +158,7 @@ export async function flushAll() {
 export function importRecords(obj, { replace = false } = {}) {
   if (replace) for (const k of [...records.keys()]) if (!(k in obj)) del(k);
   for (const [k, v] of Object.entries(obj)) {
-    if (!/^(meta|char-|sess-|hb-)/.test(k) || typeof v !== "object" || !v) continue;
+    if (!/^(meta|char-|sess-|hb-|lib-)/.test(k) || typeof v !== "object" || !v) continue;
     put(k, v);
   }
 }
